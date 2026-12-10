@@ -1,0 +1,43 @@
+#pragma once
+#include "config.h"
+
+class LightingEngine {
+public:
+  void begin();
+
+  void setModo(ModoIluminacao novoModo);
+  ModoIluminacao getModo() const { return _modo; }
+  void setDirecaoSolar(DirecaoSolar dir) { _direcao = dir; }
+
+  void ativarCenaSpot(float centroX, float largura, uint8_t brilhoSpot, uint8_t brilhoFundo = 0);
+  bool ativarCenaPorNome(const char* nome);
+
+  int update(float minuteOfDay, const PhotoperiodConfig& cfg, bool luzManualLigada);
+
+private:
+  ModoIluminacao _modo = LUZ_CIRCADIANO;
+  DirecaoSolar _direcao = ESQUERDA_PARA_DIREITA;
+  SpotSceneConfig _spotCfg;
+
+  float _posicoesX[NUM_LEDS];
+  uint8_t _tabelaGama[256];
+
+  unsigned long _ultimoRaioMs = 0;
+  unsigned long _proximoRaioIntervalo = 4000;
+  float _raioCentroX = 0.5f;
+  uint8_t _raioIntensidade = 0;
+
+  float posicaoFisicaX(int indice);
+  uint8_t aplicarGama(float valor0a255);
+  float smoothstep(float t);
+  ColorRGBW lerpColor(ColorRGBW a, ColorRGBW b, float t);
+  ColorRGBW corPorTemperatura(float tempNorm);
+  float calcularAtrasoDirecional(float x, uint16_t duracao);
+
+  void aplicarModuladorNuvens(float x, float minAtual, const PhotoperiodConfig& cfg, ColorRGBW& cor, float& brilho);
+  void calcularPixelCircadiano(float minAtual, float x, const PhotoperiodConfig& cfg, ColorRGBW& corAlvo, float& brilhoAlvo);
+  void calcularPixelSpot(float x, ColorRGBW& corAlvo, float& brilhoAlvo);
+  void calcularPixelNuvens(float x, const PhotoperiodConfig& cfg, ColorRGBW& corAlvo, float& brilhoAlvo);
+  void calcularPixelManutencao(ColorRGBW& corAlvo, float& brilhoAlvo);
+  void calcularPixelTempestade(float x, ColorRGBW& corAlvo, float& brilhoAlvo);
+};
