@@ -7,12 +7,19 @@
 #include <WiFi.h>
 #include <BlynkSimpleEsp32.h>
 #include <ArduinoJson.h>
+#include <ArduinoOTA.h>
 #include <cstring>
+
+#ifndef OTA_PASSWORD
+  #define OTA_PASSWORD "SENHA_OTA_AQUARIO"
+#endif
 
 static PhotoperiodConfig* gCfg = nullptr;
 static SystemState* gState = nullptr;
 static LightingEngine* gLighting = nullptr;
 static ForceUpdateCallback gForceUpdate = nullptr;
+static bool otaInicializado = false;
+static unsigned long lastWifiRetryMs = 0;
 
 struct TelemetrySnapshot {
   float temp;
@@ -34,6 +41,49 @@ struct TelemetrySnapshot {
 static TelemetrySnapshot lastSent = {};
 static unsigned long lastTelemetrySentMs = 0;
 static const unsigned long TELEMETRY_HEARTBEAT_MS = 10UL * 60UL * 1000UL;
+
+static void manterConexaoWifiEOta() {
+  unsigned long now = millis();
+
+  if (WiFi.status() != WL_CONNECTED) {
+    otaInicializado = false;
+    if (now - lastWifiRetryMs >= 10000UL) {
+      lastWifiRetryMs = now;
+      WiFi.reconnect();
+    }
+    return;
+  }
+
+  if (!otaInicializado) {
+    ArduinoOTA.setHostname("aquario-esp32");
+    ArduinoOTA.setPort(3232);
+    ArduinoOTA.setPassword(OTA_PASSWORD);
+
+    ArduinoOTA.onStart([]() {
+      String tipo = (ArduinoOTA.getCommand() == U_FLASH) ? "Firmware" : "Filesystem";
+      Serial.println("\n[OTA] Iniciando atualizacao (" + tipo + ")...");
+    });
+
+    ArduinoOTA.onEnd([]() {
+      Serial.println("\n[OTA] Atualizacao concluida! Reiniciando...");
+    });
+
+    ArduinoOTA.onProgress([](unsigned int progress, unsigned int total) {
+      Serial.printf("[OTA] Progresso: %u%%\r", (progress * 100U) / total);
+    });
+
+    ArduinoOTA.onError([](ota_error_t error) {
+      Serial.printf("\n[OTA ERRO] Codigo: %u\n", error);
+    });
+
+    ArduinoOTA.begin();
+    otaInicializado = true;
+    Serial.print("[OTA] Pronto em ");
+    Serial.println(WiFi.localIP());
+  }
+
+  ArduinoOTA.handle();
+}
 
 static bool ehHexadecimal(char c) {
   return (c >= '0' && c <= '9') ||
@@ -231,6 +281,8 @@ void initNetwork(
 }
 
 void runNetwork() {
+  manterConexaoWifiEOta();
+
   if (WiFi.status() == WL_CONNECTED) {
     Blynk.run();
   }
