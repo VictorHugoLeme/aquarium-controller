@@ -226,6 +226,12 @@ BLYNK_WRITE(V1) {
     gCfg->autoLuz = true;
     gState->luzLigada = true;
     gLighting->setModo(LUZ_CIRCADIANO);
+  } else if (strcmp(cmd, "set_manual") == 0) {
+    gCfg->autoLuz = false;
+    uint8_t br = doc["brilho"] | (uint8_t)gCfg->maxBrilho;
+    const char* cor = doc["cor"] | gCfg->corPlato;
+    gState->luzLigada = (br > 0);
+    gLighting->ativarCenaManual(br, cor);
   } else if (strcmp(cmd, "set_spot") == 0) {
     gCfg->autoLuz = false;
     gState->luzLigada = true;
@@ -233,7 +239,8 @@ BLYNK_WRITE(V1) {
     float larg = doc["largura"] | 0.22f;
     uint8_t br = doc["brilho"] | 85;
     uint8_t bg = doc["fundo"] | 5;
-    gLighting->ativarCenaSpot(x, larg, br, bg);
+    const char* cor = doc["cor"] | nullptr;
+    gLighting->ativarCenaSpot(x, larg, br, bg, cor);
   } else if (strcmp(cmd, "set_cena") == 0) {
     const char* nome = doc["nome"] | "";
     if (gLighting->ativarCenaPorNome(nome)) {

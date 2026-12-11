@@ -9,7 +9,8 @@ public:
   ModoIluminacao getModo() const { return _modo; }
   void setDirecaoSolar(DirecaoSolar dir) { _direcao = dir; }
 
-  void ativarCenaSpot(float centroX, float largura, uint8_t brilhoSpot, uint8_t brilhoFundo = 0);
+  void ativarCenaManual(uint8_t brilho, const char* corHex = nullptr);
+  void ativarCenaSpot(float centroX, float largura, uint8_t brilhoSpot, uint8_t brilhoFundo = 0, const char* corHex = nullptr);
   bool ativarCenaPorNome(const char* nome);
 
   int update(float minuteOfDay, const PhotoperiodConfig& cfg, bool luzManualLigada);
@@ -17,6 +18,7 @@ public:
 private:
   ModoIluminacao _modo = LUZ_CIRCADIANO;
   DirecaoSolar _direcao = ESQUERDA_PARA_DIREITA;
+  ManualSceneConfig _manualCfg;
   SpotSceneConfig _spotCfg;
 
   float _posicoesX[NUM_LEDS];

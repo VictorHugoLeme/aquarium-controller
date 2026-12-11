@@ -47,12 +47,6 @@ static const float NUVENS_VARIACAO_DENSIDADE = 0.12f;
 // Intensidade da mudanca de tom causada pelas nuvens durante o dia.
 static const float NUVENS_TOM_DIFUSO = 0.45f;
 
-
-// Cada nuvem e configurada individualmente neste array.
-// larguraCm: largura TOTAL da nuvem em centimetros.
-// distanciaInicialCm: distancia inicial ao longo do percurso, em centimetros.
-// densidade: intensidade propria da sombra (0.0 a 1.0).
-// velocidade: multiplicador da velocidade base (1.0 = normal).
 struct Nuvem {
   float larguraCm;
   float densidade;
@@ -66,6 +60,40 @@ static const Nuvem nuvens[] = {
   { 20.0f, 0.96f, 1.44f, 1.7f,  0.0f },
   { 10.0f, 0.78f, 1.44f, 4.9f, 22.0f }
 };
+
+static uint8_t hexNibble(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+  return 0;
+}
+
+static bool ehHexadecimal(char c) {
+  return (c >= '0' && c <= '9') ||
+         (c >= 'a' && c <= 'f') ||
+         (c >= 'A' && c <= 'F');
+}
+
+static ColorRGBW parseCorRGBW(const char* hex, ColorRGBW fallback = {0xe2, 0xe8, 0xf0, 0}) {
+  if (!hex || hex[0] != '#') return fallback;
+
+  const size_t tamanho = strlen(hex);
+  const bool formatoRGB = (tamanho == 7);   // #RRGGBB legado
+  const bool formatoRGBW = (tamanho == 9);  // #RRGGBBAA (AA representa W)
+
+  if (!formatoRGB && !formatoRGBW) return fallback;
+
+  for (size_t i = 1; i < tamanho; i++) {
+    if (!ehHexadecimal(hex[i])) return fallback;
+  }
+
+  uint8_t r = (hexNibble(hex[1]) << 4) | hexNibble(hex[2]);
+  uint8_t g = (hexNibble(hex[3]) << 4) | hexNibble(hex[4]);
+  uint8_t b = (hexNibble(hex[5]) << 4) | hexNibble(hex[6]);
+  uint8_t w = formatoRGBW ? ((hexNibble(hex[7]) << 4) | hexNibble(hex[8])) : 0;
+
+  return {r, g, b, w};
+}
 
 float LightingEngine::posicaoFisicaX(int indice) {
   if (indice < 22) return 1.0f - ((float)indice / 21.0f);
@@ -90,17 +118,29 @@ void LightingEngine::setModo(ModoIluminacao novoModo) {
   _modo = novoModo;
 }
 
-void LightingEngine::ativarCenaSpot(float centroX, float largura, uint8_t brilhoSpot, uint8_t brilhoFundo) {
+void LightingEngine::ativarCenaManual(uint8_t brilho, const char* corHex) {
+  _manualCfg.brilho = constrain(brilho, 0, 100);
+  if (corHex && corHex[0] == '#') {
+    _manualCfg.cor = parseCorRGBW(corHex, _manualCfg.cor);
+  }
+  _modo = LUZ_MANUAL_FULL;
+}
+
+void LightingEngine::ativarCenaSpot(float centroX, float largura, uint8_t brilhoSpot, uint8_t brilhoFundo, const char* corHex) {
   _spotCfg.centroX = constrain(centroX, 0.0f, 1.0f);
   _spotCfg.largura = constrain(largura, 0.05f, 0.50f);
   _spotCfg.brilhoSpot = constrain(brilhoSpot, 0, 100);
   _spotCfg.brilhoFundo = constrain(brilhoFundo, 0, 100);
+  if (corHex && corHex[0] == '#') {
+    _spotCfg.corSpot = parseCorRGBW(corHex, _spotCfg.corSpot);
+  }
   _modo = LUZ_CENA_SPOT;
 }
 
 bool LightingEngine::ativarCenaPorNome(const char* nome) {
   if (!nome) return false;
   if (strcmp(nome, "circadiano") == 0) { _modo = LUZ_CIRCADIANO; return true; }
+  if (strcmp(nome, "manual") == 0)     { _modo = LUZ_MANUAL_FULL; return true; }
   if (strcmp(nome, "spot") == 0)       { _modo = LUZ_CENA_SPOT; return true; }
   if (strcmp(nome, "nuvens") == 0)     { _modo = LUZ_CENA_NUVENS; return true; }
   if (strcmp(nome, "manutencao") == 0) { _modo = LUZ_CENA_MANUTENCAO; return true; }
@@ -152,48 +192,6 @@ ColorRGBW LightingEngine::corPorTemperatura(float tempNorm) {
   return c;
 }
 
-static uint8_t hexNibble(char c) {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return 0;
-}
-
-static bool ehHexadecimal(char c) {
-  return (c >= '0' && c <= '9') ||
-         (c >= 'a' && c <= 'f') ||
-         (c >= 'A' && c <= 'F');
-}
-
-static ColorRGBW parseCorPlatoRGBW(const char* hex) {
-  // Padrao: RGB neutro, sem componente branco adicional.
-  uint8_t r = 0xe2, g = 0xe8, b = 0xf0, w = 0;
-
-  if (!hex || hex[0] != '#') return {r, g, b, w};
-
-  const size_t tamanho = strlen(hex);
-  const bool formatoRGB = (tamanho == 7);   // #RRGGBB legado
-  const bool formatoRGBW = (tamanho == 9);  // #RRGGBBAA (AA representa W)
-
-  if (!formatoRGB && !formatoRGBW) return {r, g, b, w};
-
-  for (size_t i = 1; i < tamanho; i++) {
-    if (!ehHexadecimal(hex[i])) return {r, g, b, w};
-  }
-
-  r = (hexNibble(hex[1]) << 4) | hexNibble(hex[2]);
-  g = (hexNibble(hex[3]) << 4) | hexNibble(hex[4]);
-  b = (hexNibble(hex[5]) << 4) | hexNibble(hex[6]);
-
-  // Em cores antigas (#RRGGBB), W permanece em zero.
-  // No formato novo, os dois ultimos digitos sao o canal branco W.
-  if (formatoRGBW) {
-    w = (hexNibble(hex[7]) << 4) | hexNibble(hex[8]);
-  }
-
-  return {r, g, b, w};
-}
-
 float LightingEngine::calcularAtrasoDirecional(float x, uint16_t duracao) {
   float progresso = (_direcao == ESQUERDA_PARA_DIREITA) ? x : (1.0f - x);
   return progresso * (float)duracao;
@@ -208,8 +206,6 @@ void LightingEngine::aplicarModuladorNuvens(
   const float cicloNuvemSeg = NUVENS_CICLO_SEGUNDOS;
   const float tempoSeg = (float)millis() * 0.001f;
 
-  // O efeito atua em todas as fases com luz: nascer, plato, po e luar.
-  // A noite recebe sombra mais discreta para preservar a leitura do luar.
   const float fimPor =
     (float)(cfg.minFimPlato +
             cfg.duracaoFadeOut +
@@ -220,8 +216,6 @@ void LightingEngine::aplicarModuladorNuvens(
 
   const int totalNuvens = sizeof(nuvens) / sizeof(nuvens[0]);
 
-  // Converte a largura total em raio normalizado.
-  // 20 cm numa luminaria de 40 cm resulta em raio 0.25 (largura total 0.50).
   float maiorRaioCm = 0.0f;
   for (int i = 0; i < totalNuvens; i++) {
     const float raioCm = constrain(
@@ -232,8 +226,6 @@ void LightingEngine::aplicarModuladorNuvens(
     if (raioCm > maiorRaioCm) maiorRaioCm = raioCm;
   }
 
-  // O percurso inclui uma margem de meia largura em cada extremidade,
-  // para a nuvem entrar e sair suavemente sem saltar sobre os LEDs.
   const float percursoCm = LUMINARIA_COMPRIMENTO_CM + (2.0f * maiorRaioCm);
 
   float sombraTotal = 0.0f;
@@ -248,8 +240,6 @@ void LightingEngine::aplicarModuladorNuvens(
     );
     const float raioNorm = raioCm / LUMINARIA_COMPRIMENTO_CM;
 
-    // Cada nuvem percorre o mesmo caminho, com velocidade e deslocamento
-    // inicial proprios. A distancia inicial e informada em centimetros.
     const float deslocamentoCm = fmodf(
       (tempoSeg * n.velocidade / cicloNuvemSeg) * percursoCm +
       n.distanciaInicialCm,
@@ -258,7 +248,6 @@ void LightingEngine::aplicarModuladorNuvens(
     const float centroCm = -maiorRaioCm + deslocamentoCm;
     const float centro = centroCm / LUMINARIA_COMPRIMENTO_CM;
 
-    // Bordas assimetricas e onduladas.
     const float ondulacao =
       NUVENS_IRREGULARIDADE_1 * sinf((x * 16.0f) + n.detalhe) +
       NUVENS_IRREGULARIDADE_2 * sinf(
@@ -285,7 +274,6 @@ void LightingEngine::aplicarModuladorNuvens(
       0.96f
     );
 
-    // Sobreposicao de sombras sem soma linear excessiva.
     sombraTotal =
       1.0f - (1.0f - sombraTotal) * (1.0f - sombraNuvem);
   }
@@ -293,12 +281,8 @@ void LightingEngine::aplicarModuladorNuvens(
   sombraTotal = constrain(sombraTotal, 0.0f, 1.0f);
   sombraTotal = powf(sombraTotal, NUVENS_EXPOENTE_SOMBRA);
 
-  // Atenuacao suficientemente forte para ser perceptivel no teste,
-  // mas sem apagar LEDs nem interromper o fotoperiodo.
   brilho *= (1.0f - sombraTotal * atenuacaoMax);
 
-  // Nuvens diurnas tornam a luz um pouco mais difusa/fria.
-  // No luar, mantemos a cor azul original e variamos apenas o brilho.
   if (!ehNoite && sombraTotal > 0.001f) {
     const ColorRGBW tomDifuso = {
       (uint8_t)roundf((float)cor.r * 0.92f),
@@ -336,14 +320,14 @@ void LightingEngine::calcularPixelCircadiano(
     if (minAtual < inicioLocalNascer) return;
     float p = (minAtual - inicioLocalNascer) / (float)max(1, cfg.duracaoFadeIn);
     float curva = smoothstep(p);
-    corAlvo = lerpColor(corPorTemperatura(0.0f), parseCorPlatoRGBW(cfg.corPlato), curva);
+    corAlvo = lerpColor(corPorTemperatura(0.0f), parseCorRGBW(cfg.corPlato), curva);
     brilhoAlvo = curva * cfg.maxBrilho;
     aplicarModuladorNuvens(x, minAtual, cfg, corAlvo, brilhoAlvo);
     return;
   }
 
   if (minAtual < (float)cfg.minFimPlato || minAtual < inicioLocalPor) {
-    corAlvo = parseCorPlatoRGBW(cfg.corPlato);
+    corAlvo = parseCorRGBW(cfg.corPlato);
     brilhoAlvo = cfg.maxBrilho;
     aplicarModuladorNuvens(x, minAtual, cfg, corAlvo, brilhoAlvo);
     return;
@@ -354,9 +338,7 @@ void LightingEngine::calcularPixelCircadiano(
   brilhoAlvo = cfg.maxBrilho - quedaBrilho * (cfg.maxBrilho - cfg.brilhoNoturno);
 
   if (p < 0.75f) {
-    // Comeca exatamente na cor do plato, sem salto para branco frio.
-    // Em seguida aquece gradualmente ate o vermelho do por-do-sol.
-    const ColorRGBW corPlato = parseCorPlatoRGBW(cfg.corPlato);
+    const ColorRGBW corPlato = parseCorRGBW(cfg.corPlato);
     const float progressoCor = smoothstep(p / 0.75f);
     corAlvo = lerpColor(
       corPlato,
@@ -364,7 +346,6 @@ void LightingEngine::calcularPixelCircadiano(
       progressoCor
     );
   } else {
-    // Transicao final do vermelho para o azul noturno.
     const float k = (p - 0.75f) / 0.25f;
     corAlvo = lerpColor(
       corPorTemperatura(0.0f),
@@ -455,8 +436,8 @@ int LightingEngine::update(float minuteOfDay, const PhotoperiodConfig& cfg, bool
         calcularPixelCircadiano(minuteOfDay, _posicoesX[i], cfg, cor, brilhoPct);
         break;
       case LUZ_MANUAL_FULL:
-        cor = parseCorPlatoRGBW(cfg.corPlato);
-        brilhoPct = luzManualLigada ? (float)cfg.maxBrilho : 0.0f;
+        cor = _manualCfg.cor;
+        brilhoPct = luzManualLigada ? (float)_manualCfg.brilho : 0.0f;
         break;
       case LUZ_CENA_SPOT:
         calcularPixelSpot(_posicoesX[i], cor, brilhoPct);

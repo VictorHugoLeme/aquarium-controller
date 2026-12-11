@@ -53,12 +53,17 @@ struct ColorRGBW {
   uint8_t w;
 };
 
+struct ManualSceneConfig {
+  uint8_t brilho = 70;
+  ColorRGBW cor = {226, 232, 240, 128}; // #e2e8f080
+};
+
 struct SpotSceneConfig {
   float centroX = 0.50f;
   float largura = 0.22f;
   uint8_t brilhoSpot = 85;
   uint8_t brilhoFundo = 5;
-  ColorRGBW corSpot = {240, 235, 220, 255};
+  ColorRGBW corSpot = {226, 232, 240, 128}; // #e2e8f080
   ColorRGBW corFundo = {0, 0, 255, 0};
 };
 
