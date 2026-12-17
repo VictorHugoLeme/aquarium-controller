@@ -13,10 +13,17 @@ static RTC_DS3231 rtc;
 static OneWire oneWire(PIN_DS18B20);
 static DallasTemperature sensors(&oneWire);
 
-static const float OFFSET_CALIBRACAO_TEMP = 0.0f;
 static int telaLcd = 0;
 static unsigned long btnPressStart = 0;
 static bool btnPressed = false;
+
+
+static const float TEMP_BRUTA_MIN = -2.0f; // Leitura bruta no ponto de 0,0 °C
+static const float TEMP_REAL_MIN  =  0.0f; // Temperatura real de referência (gelo derretendo)
+static const float TEMP_BRUTA_MAX = 33.2f; // Leitura bruta no ponto sublingual
+static const float TEMP_REAL_MAX  = 36.7f; // Temperatura real de referência
+static const float OFFSET_CALIBRACAO_TEMP = 0.0f; // Ajuste fino extra opcional em °C
+
 
 void initHardware() {
   pinMode(PIN_REL_AQUECEDOR, OUTPUT); digitalWrite(PIN_REL_AQUECEDOR, HIGH);
@@ -60,13 +67,25 @@ int obterMinutoDoDiaRTC() {
   return now.hour() * 60 + now.minute();
 }
 
+static float calibrarTemperaturaDS18B20(float leituraBruta) {
+  const float faixaBruta = TEMP_BRUTA_MAX - TEMP_BRUTA_MIN;
+  const float faixaReal  = TEMP_REAL_MAX - TEMP_REAL_MIN;
+  if (faixaBruta == 0.0f) return leituraBruta + OFFSET_CALIBRACAO_TEMP;
+
+  float calibrada = TEMP_REAL_MIN +
+    ((leituraBruta - TEMP_BRUTA_MIN) * faixaReal) / faixaBruta;
+  return calibrada + OFFSET_CALIBRACAO_TEMP;
+}
+
 float lerTemperaturaAgua() {
   float leitura = sensors.getTempCByIndex(0);
   sensors.requestTemperatures();
-  if (leitura > -50.0f && leitura < 85.0f) {
-    return leitura + OFFSET_CALIBRACAO_TEMP;
+
+  if (leitura == DEVICE_DISCONNECTED_C || leitura <= -50.0f || leitura >= 85.0f) {
+    return NAN;
   }
-  return NAN;
+
+  return calibrarTemperaturaDS18B20(leitura);
 }
 
 

@@ -94,7 +94,7 @@ struct PhotoperiodConfig {
 // ESTADO GLOBAL EM TEMPO REAL
 // =========================================================================
 struct SystemState {
-  float tempAtual = 25.4f;
+  float tempAtual = 0.0f;
   int brilhoAtual = 0;
   bool luzLigada = true;
 

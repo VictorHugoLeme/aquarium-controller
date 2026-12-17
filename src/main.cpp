@@ -1,47 +1,55 @@
 #include <Arduino.h>
+#include <math.h>
 #include "config.h"
 #include "storage.h"
 #include "lighting.h"
 #include "hardware.h"
 #include "network.h"
+#include "serial_web.h"
 
 static PhotoperiodConfig cfg;
 static SystemState state;
 static LightingEngine lighting;
 
-static const unsigned long FEED_DURATION_MS = 10UL * 60UL * 1000UL;
+static const unsigned long FEED_DURATION_MS  = 10UL * 60UL * 1000UL;
+static const unsigned long LED_INTERVAL_MS   = 33UL;
+static const unsigned long AUTO_INTERVAL_MS  = 1000UL;
+static const unsigned long BLYNK_INTERVAL_MS = 10000UL;
 
 // Cache leve da última leitura do RTC (atualizado apenas 1x por segundo)
 static int ultimoMinutoBaseRTC = 0;
 static unsigned long momentoSyncRTC = 0;
 
 float obterMinutoContinuo() {
-  #if MODO_DEMO_RAPIDO
-    unsigned long tempoNoCiclo = millis() % DEMO_DURACAO_MS;
-    return ((float)tempoNoCiclo * 1440.0f) / (float)DEMO_DURACAO_MS;
-  #else
-    // Interpola suavemente usando millis() sem sobrecarregar o barramento I2C do RTC
-    float minutosDecorridos = (float)(millis() - momentoSyncRTC) / 60000.0f;
-    if (minutosDecorridos > 1.0f) minutosDecorridos = 1.0f;
-    return (float)ultimoMinutoBaseRTC + minutosDecorridos;
-  #endif
+#if MODO_DEMO_RAPIDO
+  unsigned long tempoNoCiclo = millis() % DEMO_DURACAO_MS;
+  return ((float)tempoNoCiclo * 1440.0f) / (float)DEMO_DURACAO_MS;
+#else
+  // Interpola suavemente usando millis() sem sobrecarregar o barramento I2C do RTC
+  float minutosDecorridos = (float)(millis() - momentoSyncRTC) / 60000.0f;
+  if (minutosDecorridos < 0.0f) minutosDecorridos = 0.0f;
+  if (minutosDecorridos > 1.0f) minutosDecorridos = 1.0f;
+  return (float)ultimoMinutoBaseRTC + minutosDecorridos;
+#endif
 }
 
 void executarAutomacao() {
-  // 1. Temperatura (leitura assíncrona sem travar o loop)
+  // 1. Temperatura do sensor DS18B20 via hardware.cpp
   float t = lerTemperaturaAgua();
-  if (!isnan(t)) {
+  bool thermometer_fail = isnan(t);
+
+  if (!thermometer_fail) {
     state.tempAtual = t;
   }
 
   // 2. Sincroniza com o RTC físico apenas 1 vez por segundo
-  #if !MODO_DEMO_RAPIDO
-    int minRtc = obterMinutoDoDiaRTC();
-    if (minRtc != ultimoMinutoBaseRTC || momentoSyncRTC == 0) {
-      ultimoMinutoBaseRTC = minRtc;
-      momentoSyncRTC = millis();
-    }
-  #endif
+#if !MODO_DEMO_RAPIDO
+  int minRtc = obterMinutoDoDiaRTC();
+  if (minRtc != ultimoMinutoBaseRTC || momentoSyncRTC == 0) {
+    ultimoMinutoBaseRTC = minRtc;
+    momentoSyncRTC = millis();
+  }
+#endif
 
   int minuteOfDay = (int)obterMinutoContinuo();
 
@@ -65,20 +73,22 @@ void executarAutomacao() {
     state.estadoCo2 = (minuteOfDay >= inicioCo2 && minuteOfDay < fimCo2);
   }
 
-  // 6. Termostato Duplo com Histerese
-  if (state.overrideAquecedor == 0) {
-    if (state.tempAtual <= (cfg.tempAlvo - cfg.histerese)) {
-      state.estadoAquecedor = true;
-    } else if (state.tempAtual >= cfg.tempAlvo) {
-      state.estadoAquecedor = false;
+  // 6. Termostato Duplo com Histerese usando state.tempAtual se termômetro estiver conectado
+  if (!thermometer_fail) {
+    if (state.overrideAquecedor == 0) {
+      if (state.tempAtual <= (cfg.tempAlvo - cfg.histerese)) {
+        state.estadoAquecedor = true;
+      } else if (state.tempAtual >= cfg.tempAlvo) {
+        state.estadoAquecedor = false;
+      }
     }
-  }
 
-  if (state.overrideChiller == 0) {
-    if (state.tempAtual >= (cfg.tempAlvo + cfg.histerese)) {
-      state.estadoChiller = true;
-    } else if (state.tempAtual <= cfg.tempAlvo) {
-      state.estadoChiller = false;
+    if (state.overrideChiller == 0) {
+      if (state.tempAtual >= (cfg.tempAlvo + cfg.histerese)) {
+        state.estadoChiller = true;
+      } else if (state.tempAtual <= cfg.tempAlvo) {
+        state.estadoChiller = false;
+      }
     }
   }
 
@@ -100,17 +110,19 @@ void atualizarIluminacao() {
 void setup() {
   Serial.begin(115200);
   delay(200);
-  Serial.println("\n[BOOT] Iniciando Controlador Modular...");
+  webLog("\n[BOOT] Iniciando Controlador Modular...");
 
   carregarConfigLocal(cfg);
   initHardware();
 
-  Serial.printf("[DEBUG] nuvensAuto=%d | MODO_DEMO_RAPIDO=%d\n", cfg.nuvensAuto, MODO_DEMO_RAPIDO);
+  char dbgBuf[96];
+  snprintf(dbgBuf, sizeof(dbgBuf), "[DEBUG] nuvensAuto=%d | MODO_DEMO_RAPIDO=%d", cfg.nuvensAuto, MODO_DEMO_RAPIDO);
+  webLog(dbgBuf);
 
-  #if !MODO_DEMO_RAPIDO
-    ultimoMinutoBaseRTC = obterMinutoDoDiaRTC();
-    momentoSyncRTC = millis();
-  #endif
+#if !MODO_DEMO_RAPIDO
+  ultimoMinutoBaseRTC = obterMinutoDoDiaRTC();
+  momentoSyncRTC = millis();
+#endif
 
   lighting.begin();
   lighting.setModo(cfg.autoLuz ? LUZ_CIRCADIANO : LUZ_MANUAL_FULL);
@@ -119,6 +131,8 @@ void setup() {
     executarAutomacao();
     atualizarIluminacao();
   });
+
+  initSerialWeb();
 }
 
 void loop() {
@@ -129,19 +143,20 @@ void loop() {
   unsigned long now = millis();
 
   runNetwork();
+  handleSerialWeb();
   verificarBotaoExterno(state);
 
-  if (now - lastLedMs >= 33UL) {
+  if (now - lastLedMs >= LED_INTERVAL_MS) {
     lastLedMs = now;
     atualizarIluminacao();
   }
 
-  if (now - lastAutoMs >= 1000UL) {
+  if (now - lastAutoMs >= AUTO_INTERVAL_MS) {
     lastAutoMs = now;
     executarAutomacao();
   }
 
-  if (now - lastBlynkMs >= 10000UL) {
+  if (now - lastBlynkMs >= BLYNK_INTERVAL_MS) {
     lastBlynkMs = now;
     enviarTelemetriaBlynk();
   }

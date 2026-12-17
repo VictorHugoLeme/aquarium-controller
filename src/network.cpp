@@ -21,6 +21,14 @@ static ForceUpdateCallback gForceUpdate = nullptr;
 static bool otaInicializado = false;
 static unsigned long lastWifiRetryMs = 0;
 
+static float lastChartTempSent = NAN;
+static unsigned long lastChartSentMs = 0;
+
+static const unsigned long CHART_MIN_INTERVAL_MS = 120UL * 1000UL;        // Mínimo 60s entre pontos
+static const unsigned long CHART_HEARTBEAT_MS    = 15UL * 60UL * 1000UL;  // Heartbeat a cada 15 min
+static const float CHART_MIN_DELTA_C             = 0.2f;                  // Variação mínima de 0,2 °C
+
+
 struct TelemetrySnapshot {
   float temp;
   int brilho;
@@ -299,6 +307,23 @@ bool isNetworkConnected() {
   return Blynk.connected();
 }
 
+static void enviarTemperaturaGraficoBlynk(float tempArredondada, unsigned long now) {
+  if (!Blynk.connected()) return;
+
+  bool primeiroEnvio = isnan(lastChartTempSent);
+  bool tempoMinimoAtingido = primeiroEnvio || ((now - lastChartSentMs) >= CHART_MIN_INTERVAL_MS);
+  if (!tempoMinimoAtingido) return;
+
+  bool variouSuficiente = primeiroEnvio || (fabsf(tempArredondada - lastChartTempSent) >= CHART_MIN_DELTA_C);
+  bool heartbeat = primeiroEnvio || ((now - lastChartSentMs) >= CHART_HEARTBEAT_MS);
+
+  if (!variouSuficiente && !heartbeat) return;
+
+  Blynk.virtualWrite(V4, tempArredondada);
+  lastChartTempSent = tempArredondada;
+  lastChartSentMs = now;
+}
+
 void enviarTelemetriaBlynk() {
   if (!Blynk.connected() || !gCfg || !gState || !gLighting) return;
 
@@ -343,6 +368,8 @@ void enviarTelemetriaBlynk() {
   char payload[512];
   serializeJson(doc, payload, sizeof(payload));
   Blynk.virtualWrite(V0, payload);
+
+  enviarTemperaturaGraficoBlynk(nowSnap.temp, now);
 
   lastSent = nowSnap;
   lastTelemetrySentMs = now;
