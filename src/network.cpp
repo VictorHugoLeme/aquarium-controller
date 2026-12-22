@@ -185,6 +185,24 @@ static void processarComandoJson(JsonObjectConst doc) {
     // as<const char*>() devolve a string, ou nullptr se o campo não for string.
     const char* cor = doc["cor"].as<const char*>();
     gLighting->ativarCenaSpot(x, larg, br, bg, cor);
+  } else if (strcmp(cmd, "set_gradiente") == 0) {
+    // {"cmd":"set_gradiente","brilho":80,"stops":[{"p":0,"c":"#0033ff00"}, ...]}
+    GradientStop stops[GRADIENTE_MAX_STOPS];
+    uint8_t n = 0;
+    for (JsonObjectConst s : doc["stops"].as<JsonArrayConst>()) {
+      if (n >= GRADIENTE_MAX_STOPS) break;
+      if (!s["p"].is<float>()) continue;
+      ColorRGBW cor;
+      if (!lerCorHexRGBW(s["c"].as<const char*>(), cor)) continue;
+      stops[n++] = {s["p"].as<float>(), cor};
+    }
+    uint8_t br = constrain(doc["brilho"] | 80, 0, 100);
+    if (gLighting->ativarCenaGradiente(stops, n, br)) {
+      gCfg->autoLuz = false;
+      gState->luzLigada = br > 0;
+    } else {
+      webLogf("[MQTT] set_gradiente ignorado: %u parada(s) valida(s), minimo %u", n, GRADIENTE_MIN_STOPS);
+    }
   } else if (strcmp(cmd, "set_cena") == 0) {
     const char* nome = doc["nome"] | "";
     if (gLighting->ativarCenaPorNome(nome)) {

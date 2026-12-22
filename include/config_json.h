@@ -6,6 +6,9 @@
 // O byte AA e o canal W (branco), nunca transparencia.
 bool normalizarCorPlato(const char* origem, char destino[10]);
 
+// Converte #RRGGBB ou #RRGGBBAA (AA = canal W) em ColorRGBW. false se inválido.
+bool lerCorHexRGBW(const char* hex, ColorRGBW& saida);
+
 // Serializa todos os campos da config para o JSON.
 void configParaJson(const PhotoperiodConfig& cfg, JsonDocument& doc);
 

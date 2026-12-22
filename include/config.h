@@ -1,5 +1,6 @@
 #pragma once
 #include <Arduino.h>
+#include "gradient.h"
 
 // =========================================================================
 // MAPA DE PINOS VALIDADO (ESP32 DevKit 38 Pinos)
@@ -38,7 +39,8 @@ enum ModoIluminacao : uint8_t {
   LUZ_CENA_SPOT = 2,
   LUZ_CENA_NUVENS = 3,
   LUZ_CENA_MANUTENCAO = 4,
-  LUZ_CENA_TEMPESTADE = 5
+  LUZ_CENA_TEMPESTADE = 5,
+  LUZ_CENA_GRADIENTE = 6
 };
 
 enum DirecaoSolar : uint8_t {
@@ -46,12 +48,6 @@ enum DirecaoSolar : uint8_t {
   DIREITA_PARA_ESQUERDA = 1
 };
 
-struct ColorRGBW {
-  uint8_t r;
-  uint8_t g;
-  uint8_t b;
-  uint8_t w;
-};
 
 struct ManualSceneConfig {
   uint8_t brilho = 70;
@@ -65,6 +61,12 @@ struct SpotSceneConfig {
   uint8_t brilhoFundo = 5;
   ColorRGBW corSpot = {226, 232, 240, 128}; // #e2e8f080
   ColorRGBW corFundo = {0, 0, 255, 0};
+};
+
+struct GradientSceneConfig {
+  GradientStop stops[GRADIENTE_MAX_STOPS];
+  uint8_t n = 0;          // 0 = nenhum gradiente recebido desde o boot
+  uint8_t brilho = 80;
 };
 
 // =========================================================================

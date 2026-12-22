@@ -28,6 +28,20 @@ bool normalizarCorPlato(const char* origem, char destino[10]) {
   return true;
 }
 
+static uint8_t hexNibble(char c) {
+  if (c >= '0' && c <= '9') return c - '0';
+  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+  return c - 'A' + 10;
+}
+
+bool lerCorHexRGBW(const char* hex, ColorRGBW& saida) {
+  char norm[10];
+  if (!normalizarCorPlato(hex, norm)) return false;
+  auto byteEm = [&](int i) { return (uint8_t)((hexNibble(norm[i]) << 4) | hexNibble(norm[i + 1])); };
+  saida = {byteEm(1), byteEm(3), byteEm(5), byteEm(7)};
+  return true;
+}
+
 void configParaJson(const PhotoperiodConfig& cfg, JsonDocument& doc) {
   doc["autoLuz"]             = cfg.autoLuz;
   doc["nuvensAuto"]          = cfg.nuvensAuto;

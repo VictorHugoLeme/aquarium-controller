@@ -1,4 +1,5 @@
 #include "lighting.h"
+#include "config_json.h"
 #include <Adafruit_NeoPixel.h>
 #include <math.h>
 #include <string.h>
@@ -61,38 +62,9 @@ static const Nuvem nuvens[] = {
   { 10.0f, 0.78f, 1.44f, 4.9f, 22.0f }
 };
 
-static uint8_t hexNibble(char c) {
-  if (c >= '0' && c <= '9') return c - '0';
-  if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-  if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-  return 0;
-}
-
-static bool ehHexadecimal(char c) {
-  return (c >= '0' && c <= '9') ||
-         (c >= 'a' && c <= 'f') ||
-         (c >= 'A' && c <= 'F');
-}
-
 static ColorRGBW parseCorRGBW(const char* hex, ColorRGBW fallback = {0xe2, 0xe8, 0xf0, 0}) {
-  if (!hex || hex[0] != '#') return fallback;
-
-  const size_t tamanho = strlen(hex);
-  const bool formatoRGB = (tamanho == 7);   // #RRGGBB legado
-  const bool formatoRGBW = (tamanho == 9);  // #RRGGBBAA (AA representa W)
-
-  if (!formatoRGB && !formatoRGBW) return fallback;
-
-  for (size_t i = 1; i < tamanho; i++) {
-    if (!ehHexadecimal(hex[i])) return fallback;
-  }
-
-  uint8_t r = (hexNibble(hex[1]) << 4) | hexNibble(hex[2]);
-  uint8_t g = (hexNibble(hex[3]) << 4) | hexNibble(hex[4]);
-  uint8_t b = (hexNibble(hex[5]) << 4) | hexNibble(hex[6]);
-  uint8_t w = formatoRGBW ? ((hexNibble(hex[7]) << 4) | hexNibble(hex[8])) : 0;
-
-  return {r, g, b, w};
+  ColorRGBW cor;
+  return lerCorHexRGBW(hex, cor) ? cor : fallback;
 }
 
 float LightingEngine::posicaoFisicaX(int indice) {
@@ -145,7 +117,24 @@ bool LightingEngine::ativarCenaPorNome(const char* nome) {
   if (strcmp(nome, "nuvens") == 0)     { _modo = LUZ_CENA_NUVENS; return true; }
   if (strcmp(nome, "manutencao") == 0) { _modo = LUZ_CENA_MANUTENCAO; return true; }
   if (strcmp(nome, "tempestade") == 0) { _modo = LUZ_CENA_TEMPESTADE; return true; }
+  if (strcmp(nome, "gradiente") == 0) {
+    // Reativa o último gradiente recebido desde o boot
+    if (_gradCfg.n < GRADIENTE_MIN_STOPS) return false;
+    _modo = LUZ_CENA_GRADIENTE;
+    return true;
+  }
   return false;
+}
+
+bool LightingEngine::ativarCenaGradiente(const GradientStop* stops, uint8_t n, uint8_t brilho) {
+  if (!stops || n < GRADIENTE_MIN_STOPS) return false;
+  if (n > GRADIENTE_MAX_STOPS) n = GRADIENTE_MAX_STOPS;
+
+  for (uint8_t i = 0; i < n; i++) _gradCfg.stops[i] = stops[i];
+  _gradCfg.n = prepararGradiente(_gradCfg.stops, n);
+  _gradCfg.brilho = constrain(brilho, 0, 100);
+  _modo = LUZ_CENA_GRADIENTE;
+  return true;
 }
 
 uint8_t LightingEngine::aplicarGama(float valor0a255) {
@@ -451,6 +440,10 @@ int LightingEngine::update(float minuteOfDay, const PhotoperiodConfig& cfg, bool
         break;
       case LUZ_CENA_TEMPESTADE:
         calcularPixelTempestade(_posicoesX[i], cor, brilhoPct);
+        break;
+      case LUZ_CENA_GRADIENTE:
+        cor = corNoGradiente(_gradCfg.stops, _gradCfg.n, _posicoesX[i]);
+        brilhoPct = (float)_gradCfg.brilho;
         break;
     }
 

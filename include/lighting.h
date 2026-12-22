@@ -12,6 +12,9 @@ public:
   void ativarCenaManual(uint8_t brilho, const char* corHex = nullptr);
   void ativarCenaSpot(float centroX, float largura, uint8_t brilhoSpot, uint8_t brilhoFundo = 0, const char* corHex = nullptr);
   bool ativarCenaPorNome(const char* nome);
+  // Copia, ordena e ativa o gradiente. Retorna false (sem mudar a cena) se
+  // houver menos de GRADIENTE_MIN_STOPS paradas.
+  bool ativarCenaGradiente(const GradientStop* stops, uint8_t n, uint8_t brilho);
 
   int update(float minuteOfDay, const PhotoperiodConfig& cfg, bool luzManualLigada);
 
@@ -20,6 +23,7 @@ private:
   DirecaoSolar _direcao = ESQUERDA_PARA_DIREITA;
   ManualSceneConfig _manualCfg;
   SpotSceneConfig _spotCfg;
+  GradientSceneConfig _gradCfg;
   ColorRGBW _corPlato = {0, 0, 0, 0};
 
   float _posicoesX[NUM_LEDS];
