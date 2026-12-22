@@ -20,6 +20,7 @@ private:
   DirecaoSolar _direcao = ESQUERDA_PARA_DIREITA;
   ManualSceneConfig _manualCfg;
   SpotSceneConfig _spotCfg;
+  ColorRGBW _corPlato = {0, 0, 0, 0};
 
   float _posicoesX[NUM_LEDS];
   uint8_t _tabelaGama[256];

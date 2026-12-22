@@ -5,7 +5,9 @@
 
 static WebServer server(80);
 static const size_t MAX_LINES = 80;
-static String logLines[MAX_LINES];
+static const size_t MAX_LINE_LEN = 128;
+// Buffer fixo: evita fragmentacao do heap causada por 80 objetos String
+static char logLines[MAX_LINES][MAX_LINE_LEN];
 static size_t logHead = 0;
 static size_t logCount = 0;
 
@@ -53,7 +55,11 @@ static const char INDEX_HTML[] PROGMEM = R"rawliteral(
 
     async function pullLogs() {
       try {
-        const res = await fetch("/logs", { cache: "no-store" });
+        const res = await fetch("/logs", {
+          cache: "no-store",
+          headers: { "X-Auth-Token": tokenInput.value.trim() }
+        });
+        if (res.status === 401) { term.textContent = "Informe o token para ver os logs."; return; }
         if (!res.ok) return;
         const text = await res.text();
         const atBottom = term.scrollTop + term.clientHeight >= term.scrollHeight - 20;
@@ -127,19 +133,30 @@ static bool ehComandoValidoRapido(const String& cmd) {
   return false;
 }
 
-void webLog(const String& msg) {
+void webLog(const char* msg) {
   Serial.println(msg);
-  logLines[logHead] = msg;
+  strlcpy(logLines[logHead], msg, MAX_LINE_LEN);
   logHead = (logHead + 1) % MAX_LINES;
   if (logCount < MAX_LINES) logCount++;
 }
 
+void webLogf(const char* fmt, ...) {
+  char buf[MAX_LINE_LEN];
+  va_list args;
+  va_start(args, fmt);
+  vsnprintf(buf, sizeof(buf), fmt, args);
+  va_end(args);
+  webLog(buf);
+}
+
 static String buildLogsText() {
   String out;
+  out.reserve(logCount * 64);
   size_t start = (logCount == MAX_LINES) ? logHead : 0;
   for (size_t i = 0; i < logCount; i++) {
     size_t idx = (start + i) % MAX_LINES;
-    out += logLines[idx] + "\n";
+    out += logLines[idx];
+    out += '\n';
   }
   return out;
 }
@@ -182,7 +199,8 @@ static void handleCmd() {
   if (body == "help") {
     webLog("Comandos: status, help");
   } else if (body == "status") {
-    webLog("Heap livre: " + String(ESP.getFreeHeap()) + " bytes | Uptime: " + String(agora / 1000UL) + "s");
+    webLogf("Heap livre: %u bytes (min %u) | Uptime: %lus",
+            (unsigned)ESP.getFreeHeap(), (unsigned)ESP.getMinFreeHeap(), agora / 1000UL);
   } else {
     webLog("JSON recebido (estudo): " + body);
   }
@@ -199,6 +217,10 @@ void initSerialWeb() {
   });
 
   server.on("/logs", HTTP_GET, []() {
+    if (!estaAutenticado()) {
+      server.send(401, "text/plain", "Unauthorized");
+      return;
+    }
     server.send(200, "text/plain; charset=utf-8", buildLogsText());
   });
 

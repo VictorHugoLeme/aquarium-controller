@@ -91,6 +91,24 @@ struct PhotoperiodConfig {
 };
 
 // =========================================================================
+// OVERRIDES MANUAIS (comandos da UI)
+// =========================================================================
+enum Override : uint8_t {
+  OVR_AUTO = 0,  // segue a automacao
+  OVR_ON   = 1,  // forcado ligado
+  OVR_OFF  = 2   // forcado desligado
+};
+
+// Overrides manuais expiram sozinhos e voltam para AUTO depois deste tempo,
+// para que um comando esquecido nao deixe aquecedor/CO2/filtro travado.
+static const unsigned long OVERRIDE_TIMEOUT_MS = 4UL * 60UL * 60UL * 1000UL; // 4 h
+
+// Seguranca do aquecedor: desliga sempre (mesmo com override ON) acima de
+// tempAlvo + MARGEM_CORTE_AQUECEDOR, ou se o sensor falhar por FALHAS_SENSOR_MAX leituras.
+static const float MARGEM_CORTE_AQUECEDOR = 1.5f;
+static const uint8_t FALHAS_SENSOR_MAX = 5;
+
+// =========================================================================
 // ESTADO GLOBAL EM TEMPO REAL
 // =========================================================================
 struct SystemState {
@@ -103,10 +121,19 @@ struct SystemState {
   bool estadoAquecedor = false;
   bool estadoChiller = false;
 
-  int overrideFiltro = 0;
-  int overrideCo2 = 0;
-  int overrideAquecedor = 0;
-  int overrideChiller = 0;
+  Override overrideFiltro = OVR_AUTO;
+  Override overrideCo2 = OVR_AUTO;
+  Override overrideAquecedor = OVR_AUTO;
+  Override overrideChiller = OVR_AUTO;
+
+  unsigned long overrideFiltroMs = 0;
+  unsigned long overrideCo2Ms = 0;
+  unsigned long overrideAquecedorMs = 0;
+  unsigned long overrideChillerMs = 0;
+
+  bool sensorOk = false;   // so fica true apos a primeira leitura valida
+
+  uint8_t falhasSensor = 0;
 
   bool swAquecedorAuto = true;
   bool swFiltroAuto = true;

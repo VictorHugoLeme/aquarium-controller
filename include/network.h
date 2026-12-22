@@ -13,4 +13,4 @@ void initNetwork(
 
 void runNetwork();
 bool isNetworkConnected();
-void enviarTelemetriaBlynk();
+void enviarTelemetria();

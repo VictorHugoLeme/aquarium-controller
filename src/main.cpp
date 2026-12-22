@@ -6,6 +6,9 @@
 #include "hardware.h"
 #include "network.h"
 #include "serial_web.h"
+#include "config_json.h"
+#include <WiFi.h>
+#include <esp_task_wdt.h>
 
 static PhotoperiodConfig cfg;
 static SystemState state;
@@ -14,7 +17,14 @@ static LightingEngine lighting;
 static const unsigned long FEED_DURATION_MS  = 10UL * 60UL * 1000UL;
 static const unsigned long LED_INTERVAL_MS   = 33UL;
 static const unsigned long AUTO_INTERVAL_MS  = 1000UL;
-static const unsigned long BLYNK_INTERVAL_MS = 10000UL;
+static const unsigned long MQTT_INTERVAL_MS  = 10000UL;
+static const unsigned long NTP_RETRY_MS      = 5UL * 1000UL;
+static const unsigned long NTP_RESYNC_MS     = 24UL * 60UL * 60UL * 1000UL; // Ressincroniza o RTC 1x/dia
+static const uint32_t WDT_TIMEOUT_MS         = 30000; // > pior caso do handshake TLS
+
+// Estado "automatico" do termostato (com histerese), independente dos overrides
+static bool autoAquecedor = false;
+static bool autoChiller = false;
 
 // Cache leve da última leitura do RTC (atualizado apenas 1x por segundo)
 static int ultimoMinutoBaseRTC = 0;
@@ -33,66 +43,113 @@ float obterMinutoContinuo() {
 #endif
 }
 
-void executarAutomacao() {
-  // 1. Temperatura do sensor DS18B20 via hardware.cpp
-  float t = lerTemperaturaAgua();
-  bool thermometer_fail = isnan(t);
+static bool resolverOverride(Override ovr, bool valorAuto) {
+  if (ovr == OVR_ON) return true;
+  if (ovr == OVR_OFF) return false;
+  return valorAuto;
+}
 
-  if (!thermometer_fail) {
-    state.tempAtual = t;
+static void expirarOverride(Override& ovr, unsigned long desde, unsigned long agora, const char* nome) {
+  if (ovr != OVR_AUTO && agora - desde >= OVERRIDE_TIMEOUT_MS) {
+    ovr = OVR_AUTO;
+    webLogf("[AUTO] Override de %s expirou. Voltando ao automatico.", nome);
   }
+}
+
+static void atualizarSensor() {
+  float t = lerTemperaturaAgua();
+  if (!isnan(t)) {
+    state.tempAtual = t;
+    state.falhasSensor = 0;
+    if (!state.sensorOk) webLog("[TEMP] Sensor DS18B20 OK.");
+    state.sensorOk = true;
+    return;
+  }
+
+  if (state.falhasSensor < 255) state.falhasSensor++;
+  if (state.falhasSensor >= FALHAS_SENSOR_MAX) {
+    if (state.falhasSensor == FALHAS_SENSOR_MAX) {
+      webLog("[TEMP] FALHA no sensor DS18B20! Aquecedor e chiller desligados por seguranca.");
+    }
+    state.sensorOk = false;
+  }
+}
+
+void executarAutomacao() {
+  unsigned long agora = millis();
+
+  // 1. Temperatura do sensor DS18B20
+  atualizarSensor();
 
   // 2. Sincroniza com o RTC físico apenas 1 vez por segundo
 #if !MODO_DEMO_RAPIDO
   int minRtc = obterMinutoDoDiaRTC();
   if (minRtc != ultimoMinutoBaseRTC || momentoSyncRTC == 0) {
     ultimoMinutoBaseRTC = minRtc;
-    momentoSyncRTC = millis();
+    momentoSyncRTC = agora;
   }
 #endif
 
   int minuteOfDay = (int)obterMinutoContinuo();
 
-  // 3. Timeout do Modo Alimentação (10 min)
-  if (state.feedModeActive && (millis() - state.feedModeStart >= FEED_DURATION_MS)) {
+  // 3. Expiração dos overrides manuais
+  expirarOverride(state.overrideFiltro,    state.overrideFiltroMs,    agora, "filtro");
+  expirarOverride(state.overrideCo2,       state.overrideCo2Ms,       agora, "CO2");
+  expirarOverride(state.overrideAquecedor, state.overrideAquecedorMs, agora, "aquecedor");
+  expirarOverride(state.overrideChiller,   state.overrideChillerMs,   agora, "chiller");
+
+  // 4. Timeout do Modo Alimentação (10 min)
+  if (state.feedModeActive && (agora - state.feedModeStart >= FEED_DURATION_MS)) {
     state.feedModeActive = false;
-    state.overrideFiltro = 0;
   }
 
-  // 4. Filtro
-  if (state.feedModeActive) {
-    state.estadoFiltro = false;
-  } else if (state.overrideFiltro == 0) {
-    state.estadoFiltro = true;
+  // 5. Filtro (padrão: ligado)
+  state.estadoFiltro = state.feedModeActive ? false : resolverOverride(state.overrideFiltro, true);
+
+  // 6. CO2 sincronizado com o platô (janela pode cruzar a meia-noite)
+  bool co2Janela = minutoNaJanela(minuteOfDay,
+                                  cfg.minInicioPlato - cfg.co2AntecipacaoMin,
+                                  cfg.minFimPlato - cfg.co2DesligarAntesMin);
+  state.estadoCo2 = resolverOverride(state.overrideCo2, cfg.co2Auto && co2Janela);
+
+  // 7. Termostato duplo com histerese
+  if (state.sensorOk) {
+    if (state.tempAtual <= cfg.tempAlvo - cfg.histerese) autoAquecedor = true;
+    else if (state.tempAtual >= cfg.tempAlvo)            autoAquecedor = false;
+
+    if (state.tempAtual >= cfg.tempAlvo + cfg.histerese) autoChiller = true;
+    else if (state.tempAtual <= cfg.tempAlvo)            autoChiller = false;
+  } else {
+    autoAquecedor = false;
+    autoChiller = false;
   }
 
-  // 5. CO2 Automático sincronizado com o platô
-  if (cfg.co2Auto && state.overrideCo2 == 0) {
-    int inicioCo2 = cfg.minInicioPlato - cfg.co2AntecipacaoMin;
-    int fimCo2 = cfg.minFimPlato - cfg.co2DesligarAntesMin;
-    state.estadoCo2 = (minuteOfDay >= inicioCo2 && minuteOfDay < fimCo2);
+  state.estadoAquecedor = resolverOverride(state.overrideAquecedor, autoAquecedor);
+  state.estadoChiller   = resolverOverride(state.overrideChiller, autoChiller);
+
+  // 8. Corte de segurança do aquecedor: vale até sobre override ON
+  if (state.estadoAquecedor &&
+      (!state.sensorOk || state.tempAtual >= cfg.tempAlvo + MARGEM_CORTE_AQUECEDOR)) {
+    state.estadoAquecedor = false;
   }
 
-  // 6. Termostato Duplo com Histerese usando state.tempAtual se termômetro estiver conectado
-  if (!thermometer_fail) {
-    if (state.overrideAquecedor == 0) {
-      if (state.tempAtual <= (cfg.tempAlvo - cfg.histerese)) {
-        state.estadoAquecedor = true;
-      } else if (state.tempAtual >= cfg.tempAlvo) {
-        state.estadoAquecedor = false;
-      }
+  // 9. Aquecedor e chiller mutuamente exclusivos. O automático já não liga os dois
+  //    (histerese >= 0,1 °C); só overrides manuais podem gerar conflito.
+  if (state.estadoAquecedor && state.estadoChiller) {
+    bool forcadoAq = (state.overrideAquecedor == OVR_ON);
+    bool forcadoCh = (state.overrideChiller == OVR_ON);
+    bool aquecedorVence;
+    if (forcadoAq != forcadoCh) {
+      aquecedorVence = forcadoAq;                // override vence o automático
+    } else {
+      // Ambos forçados: vence o comando mais recente (comparação segura com overflow do millis)
+      aquecedorVence = (long)(state.overrideAquecedorMs - state.overrideChillerMs) > 0;
     }
-
-    if (state.overrideChiller == 0) {
-      if (state.tempAtual >= (cfg.tempAlvo + cfg.histerese)) {
-        state.estadoChiller = true;
-      } else if (state.tempAtual <= cfg.tempAlvo) {
-        state.estadoChiller = false;
-      }
-    }
+    if (aquecedorVence) state.estadoChiller = false;
+    else                state.estadoAquecedor = false;
   }
 
-  // 7. Chaves físicas, relés e LCD
+  // 10. Chaves físicas, relés e LCD
   lerChavesFisicas(state);
   atualizarReles(state);
   atualizarDisplayLCD(state, isNetworkConnected());
@@ -119,29 +176,68 @@ void setup() {
   snprintf(dbgBuf, sizeof(dbgBuf), "[DEBUG] nuvensAuto=%d | MODO_DEMO_RAPIDO=%d", cfg.nuvensAuto, MODO_DEMO_RAPIDO);
   webLog(dbgBuf);
 
+  initNetwork(&cfg, &state, &lighting, []() {
+    executarAutomacao();
+    atualizarIluminacao();
+  });
+  iniciarNTP();
+
 #if !MODO_DEMO_RAPIDO
+  // Base inicial do RTC; é atualizada novamente quando o NTP sincronizar
   ultimoMinutoBaseRTC = obterMinutoDoDiaRTC();
+
+  char logHora[64];
+  snprintf(logHora, sizeof(logHora), "[RTC] Minuto do dia lido: %d (%02d:%02d)", ultimoMinutoBaseRTC, ultimoMinutoBaseRTC / 60, ultimoMinutoBaseRTC % 60);
+  webLog(logHora);
+  
   momentoSyncRTC = millis();
 #endif
 
   lighting.begin();
   lighting.setModo(cfg.autoLuz ? LUZ_CIRCADIANO : LUZ_MANUAL_FULL);
 
-  initNetwork(&cfg, &state, &lighting, []() {
-    executarAutomacao();
-    atualizarIluminacao();
-  });
-
   initSerialWeb();
+
+  // Watchdog: reinicia o ESP se o loop travar (relés nunca ficam presos)
+  esp_task_wdt_config_t wdtCfg = {
+    .timeout_ms = WDT_TIMEOUT_MS,
+    .idle_core_mask = 0,
+    .trigger_panic = true,
+  };
+  esp_task_wdt_reconfigure(&wdtCfg);
+  esp_task_wdt_add(NULL);
+}
+
+static void manterRTCSincronizado(unsigned long now) {
+  static bool rtcSincronizado = false;
+  static unsigned long ultimaTentativaMs = 0;
+  static unsigned long ultimoSyncMs = 0;
+
+  if (rtcSincronizado && now - ultimoSyncMs >= NTP_RESYNC_MS) rtcSincronizado = false;
+  if (rtcSincronizado || WiFi.status() != WL_CONNECTED) return;
+  if (ultimaTentativaMs != 0 && now - ultimaTentativaMs < NTP_RETRY_MS) return;
+  ultimaTentativaMs = now;
+
+  if (!sincronizarRTCComNTP()) return;
+  rtcSincronizado = true;
+  ultimoSyncMs = now;
+
+#if !MODO_DEMO_RAPIDO
+  ultimoMinutoBaseRTC = obterMinutoDoDiaRTC();
+  momentoSyncRTC = millis();
+#endif
 }
 
 void loop() {
+  esp_task_wdt_reset();
+
   static unsigned long lastLedMs = 0;
   static unsigned long lastAutoMs = 0;
-  static unsigned long lastBlynkMs = 0;
+  static unsigned long lastMqttMs = 0;
 
   unsigned long now = millis();
 
+  manterRTCSincronizado(now);
   runNetwork();
   handleSerialWeb();
   verificarBotaoExterno(state);
@@ -156,8 +252,8 @@ void loop() {
     executarAutomacao();
   }
 
-  if (now - lastBlynkMs >= BLYNK_INTERVAL_MS) {
-    lastBlynkMs = now;
-    enviarTelemetriaBlynk();
+  if (now - lastMqttMs >= MQTT_INTERVAL_MS) {
+    lastMqttMs = now;
+    enviarTelemetria();
   }
 }

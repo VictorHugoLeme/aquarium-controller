@@ -3,6 +3,8 @@
 #include <RTClib.h>
 #include <OneWire.h>
 #include <DallasTemperature.h>
+#include <time.h>
+#include "serial_web.h"
 
 #if USAR_DISPLAY_LCD
   #include <LiquidCrystal_I2C.h>
@@ -24,12 +26,39 @@ static const float TEMP_BRUTA_MAX = 33.2f; // Leitura bruta no ponto sublingual
 static const float TEMP_REAL_MAX  = 36.7f; // Temperatura real de referência
 static const float OFFSET_CALIBRACAO_TEMP = 0.0f; // Ajuste fino extra opcional em °C
 
+void iniciarNTP() {
+  // Fuso de Brasilia (UTC-3, sem horario de verao). O SNTP roda em segundo plano
+  // e ressincroniza o relogio do sistema sozinho; nao bloqueia o loop.
+  configTime(-3 * 3600, 0, "pool.ntp.org", "a.st1.ntp.br", "time.nist.gov");
+}
+
+bool sincronizarRTCComNTP() {
+  struct tm timeinfo;
+  if (!getLocalTime(&timeinfo, 0)) return false;   // timeout 0: nao bloqueia
+  if (timeinfo.tm_year + 1900 < 2024) return false; // relogio do sistema ainda nao sincronizado
+
+  rtc.adjust(DateTime(
+    timeinfo.tm_year + 1900,
+    timeinfo.tm_mon + 1,
+    timeinfo.tm_mday,
+    timeinfo.tm_hour,
+    timeinfo.tm_min,
+    timeinfo.tm_sec
+  ));
+  webLogf("[NTP] RTC DS3231 sincronizado: %02d:%02d:%02d",
+          timeinfo.tm_hour, timeinfo.tm_min, timeinfo.tm_sec);
+  return true;
+}
 
 void initHardware() {
-  pinMode(PIN_REL_AQUECEDOR, OUTPUT); digitalWrite(PIN_REL_AQUECEDOR, HIGH);
-  pinMode(PIN_REL_FILTRO,    OUTPUT); digitalWrite(PIN_REL_FILTRO,    LOW);
-  pinMode(PIN_REL_CO2,       OUTPUT); digitalWrite(PIN_REL_CO2,       HIGH);
-  pinMode(PIN_REL_CHILLER,   OUTPUT); digitalWrite(PIN_REL_CHILLER,   HIGH);
+  // Reles ativos em LOW. Escreve o nivel ANTES do pinMode para nao haver pulso
+  // LOW no boot. Todos iniciam soltos (HIGH): aquecedor/CO2/chiller desligados e
+  // filtro LIGADO (contato NC fechado = fail-safe).
+  const uint8_t reles[] = {PIN_REL_AQUECEDOR, PIN_REL_FILTRO, PIN_REL_CO2, PIN_REL_CHILLER};
+  for (uint8_t pino : reles) {
+    digitalWrite(pino, HIGH);
+    pinMode(pino, OUTPUT);
+  }
 
   pinMode(PIN_SW_AQUECEDOR, INPUT_PULLUP);
   pinMode(PIN_SW_FILTRO,    INPUT_PULLUP);
@@ -51,9 +80,9 @@ void initHardware() {
   #endif
 
   if (!rtc.begin(&Wire)) {
-    Serial.println("[ERRO] RTC DS3231 nao encontrado no I2C (16/18)!");
+    webLog("[ERRO] RTC DS3231 nao encontrado no I2C (16/18)!");
   } else if (rtc.lostPower()) {
-    Serial.println("[AVISO] RTC perdeu energia, ajustando para hora da compilacao.");
+    webLog("[AVISO] RTC perdeu energia, ajustando para hora da compilacao.");
     rtc.adjust(DateTime(F(__DATE__), F(__TIME__)));
   }
 
@@ -91,8 +120,7 @@ float lerTemperaturaAgua() {
 
 void lerChavesFisicas(SystemState& state) {
   state.swAquecedorAuto = (digitalRead(PIN_SW_AQUECEDOR) == LOW);
-  // Chave em OFF (LOW) = filtro forçado a desligar via NC; em ON (HIGH) = livre
-  state.swFiltroAuto    = (digitalRead(PIN_SW_FILTRO) == HIGH);
+  state.swFiltroAuto    = (digitalRead(PIN_SW_FILTRO) == LOW);
   state.swCo2Auto       = (digitalRead(PIN_SW_CO2) == LOW);
   state.swChillerAuto   = (digitalRead(PIN_SW_CHILLER) == LOW);
 }
@@ -106,12 +134,27 @@ static void acionarReleSuave(uint8_t pino, bool ligar) {
 }
 
 void atualizarReles(const SystemState& state) {
-  acionarReleSuave(PIN_REL_AQUECEDOR, state.swAquecedorAuto && state.estadoAquecedor);
-  // Se swFiltroAuto for false (chave em OFF), força desligar o filtro (abre NC)
-  bool filtroDeveDesligar = (!state.swFiltroAuto) || !state.estadoFiltro;
+  bool ligarAquecedor = state.swAquecedorAuto && state.estadoAquecedor;
+  bool ligarChiller   = state.swChillerAuto && state.estadoChiller;
+
+  // Última barreira: nunca energiza aquecedor e chiller juntos
+  if (ligarAquecedor && ligarChiller) {
+    ligarAquecedor = false;
+    ligarChiller = false;
+  }
+
+  // Desliga antes de ligar: na troca aquecedor <-> chiller, um solta antes do outro armar
+  if (!ligarAquecedor) acionarReleSuave(PIN_REL_AQUECEDOR, false);
+  if (!ligarChiller)   acionarReleSuave(PIN_REL_CHILLER, false);
+  if (ligarAquecedor)  acionarReleSuave(PIN_REL_AQUECEDOR, true);
+  if (ligarChiller)    acionarReleSuave(PIN_REL_CHILLER, true);
+
+  // Filtro no contato NC (fail-safe: sem energia no ESP, filtro ligado).
+  // Rele energizado = filtro DESLIGADO. Chave fisica em OFF forca o filtro desligado;
+  // chave em ON deixa o ESP controlar.
+  bool filtroDeveDesligar = !state.swFiltroAuto || !state.estadoFiltro;
   acionarReleSuave(PIN_REL_FILTRO, filtroDeveDesligar);
   acionarReleSuave(PIN_REL_CO2,       state.swCo2Auto && state.estadoCo2);
-  acionarReleSuave(PIN_REL_CHILLER,   state.swChillerAuto && state.estadoChiller);
 }
 
 void verificarBotaoExterno(SystemState& state) {

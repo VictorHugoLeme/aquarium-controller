@@ -216,15 +216,14 @@ void LightingEngine::aplicarModuladorNuvens(
 
   const int totalNuvens = sizeof(nuvens) / sizeof(nuvens[0]);
 
-  float maiorRaioCm = 0.0f;
-  for (int i = 0; i < totalNuvens; i++) {
-    const float raioCm = constrain(
-      nuvens[i].larguraCm * 0.5f,
-      0.1f,
-      LUMINARIA_COMPRIMENTO_CM
-    );
-    if (raioCm > maiorRaioCm) maiorRaioCm = raioCm;
-  }
+  // Constante para a tabela de nuvens: calculada uma única vez
+  static const float maiorRaioCm = []() {
+    float maior = 0.0f;
+    for (const Nuvem& n : nuvens) {
+      maior = fmaxf(maior, constrain(n.larguraCm * 0.5f, 0.1f, LUMINARIA_COMPRIMENTO_CM));
+    }
+    return maior;
+  }();
 
   const float percursoCm = LUMINARIA_COMPRIMENTO_CM + (2.0f * maiorRaioCm);
 
@@ -320,14 +319,14 @@ void LightingEngine::calcularPixelCircadiano(
     if (minAtual < inicioLocalNascer) return;
     float p = (minAtual - inicioLocalNascer) / (float)max(1, cfg.duracaoFadeIn);
     float curva = smoothstep(p);
-    corAlvo = lerpColor(corPorTemperatura(0.0f), parseCorRGBW(cfg.corPlato), curva);
+    corAlvo = lerpColor(corPorTemperatura(0.0f), _corPlato, curva);
     brilhoAlvo = curva * cfg.maxBrilho;
     aplicarModuladorNuvens(x, minAtual, cfg, corAlvo, brilhoAlvo);
     return;
   }
 
   if (minAtual < (float)cfg.minFimPlato || minAtual < inicioLocalPor) {
-    corAlvo = parseCorRGBW(cfg.corPlato);
+    corAlvo = _corPlato;
     brilhoAlvo = cfg.maxBrilho;
     aplicarModuladorNuvens(x, minAtual, cfg, corAlvo, brilhoAlvo);
     return;
@@ -338,10 +337,9 @@ void LightingEngine::calcularPixelCircadiano(
   brilhoAlvo = cfg.maxBrilho - quedaBrilho * (cfg.maxBrilho - cfg.brilhoNoturno);
 
   if (p < 0.75f) {
-    const ColorRGBW corPlato = parseCorRGBW(cfg.corPlato);
     const float progressoCor = smoothstep(p / 0.75f);
     corAlvo = lerpColor(
-      corPlato,
+      _corPlato,
       corPorTemperatura(0.0f),
       progressoCor
     );
@@ -424,6 +422,9 @@ int LightingEngine::update(float minuteOfDay, const PhotoperiodConfig& cfg, bool
       _raioIntensidade = (_raioIntensidade > 25) ? (_raioIntensidade - 25) : 0;
     }
   }
+
+  // Converte a cor do platô uma vez por quadro (antes: por pixel)
+  _corPlato = parseCorRGBW(cfg.corPlato);
 
   float somaBrilho = 0.0f;
 
