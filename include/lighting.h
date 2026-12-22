@@ -8,6 +8,8 @@ public:
   void setModo(ModoIluminacao novoModo);
   ModoIluminacao getModo() const { return _modo; }
   void setDirecaoSolar(DirecaoSolar dir) { _direcao = dir; }
+  // Demo rápida: acelera também o ciclo das nuvens
+  void setModoDemo(bool ativo) { _modoDemo = ativo; }
 
   void ativarCenaManual(uint8_t brilho, const char* corHex = nullptr);
   void ativarCenaSpot(float centroX, float largura, uint8_t brilhoSpot, uint8_t brilhoFundo = 0, const char* corHex = nullptr);
@@ -25,6 +27,7 @@ private:
   SpotSceneConfig _spotCfg;
   GradientSceneConfig _gradCfg;
   ColorRGBW _corPlato = {0, 0, 0, 0};
+  bool _modoDemo = false;
 
   float _posicoesX[NUM_LEDS];
   uint8_t _tabelaGama[256];

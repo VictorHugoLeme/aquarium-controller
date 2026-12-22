@@ -30,17 +30,23 @@ static bool autoChiller = false;
 static int ultimoMinutoBaseRTC = 0;
 static unsigned long momentoSyncRTC = 0;
 
+// Minuto real do dia, interpolado com millis() entre leituras do RTC
 float obterMinutoContinuo() {
-#if MODO_DEMO_RAPIDO
-  unsigned long tempoNoCiclo = millis() % DEMO_DURACAO_MS;
-  return ((float)tempoNoCiclo * 1440.0f) / (float)DEMO_DURACAO_MS;
-#else
-  // Interpola suavemente usando millis() sem sobrecarregar o barramento I2C do RTC
   float minutosDecorridos = (float)(millis() - momentoSyncRTC) / 60000.0f;
   if (minutosDecorridos < 0.0f) minutosDecorridos = 0.0f;
   if (minutosDecorridos > 1.0f) minutosDecorridos = 1.0f;
   return (float)ultimoMinutoBaseRTC + minutosDecorridos;
-#endif
+}
+
+// Minuto usado pela iluminação: real, ou acelerado durante a demo
+// (24 h em DEMO_DURACAO_MS, começando um pouco antes do nascer do sol).
+float obterMinutoIluminacao() {
+  if (!state.demoAtivo) return obterMinutoContinuo();
+
+  unsigned long tempoNoCiclo = (millis() - state.demoInicioMs) % DEMO_DURACAO_MS;
+  float inicio = (float)(cfg.minInicioPlato - cfg.duracaoFadeIn - 45 - DEMO_ANTECEDENCIA_MIN);
+  float minuto = inicio + ((float)tempoNoCiclo * 1440.0f) / (float)DEMO_DURACAO_MS;
+  return fmodf(fmodf(minuto, 1440.0f) + 1440.0f, 1440.0f);
 }
 
 static bool resolverOverride(Override ovr, bool valorAuto) {
@@ -82,15 +88,21 @@ void executarAutomacao() {
   atualizarSensor();
 
   // 2. Sincroniza com o RTC físico apenas 1 vez por segundo
-#if !MODO_DEMO_RAPIDO
   int minRtc = obterMinutoDoDiaRTC();
   if (minRtc != ultimoMinutoBaseRTC || momentoSyncRTC == 0) {
     ultimoMinutoBaseRTC = minRtc;
     momentoSyncRTC = agora;
   }
-#endif
 
+  // Automação (CO2) sempre no relógio real, mesmo durante a demo
   int minuteOfDay = (int)obterMinutoContinuo();
+
+  // Demo da iluminação expira sozinha
+  if (state.demoAtivo && agora - state.demoInicioMs >= DEMO_TIMEOUT_MS) {
+    state.demoAtivo = false;
+    webLog("[DEMO] Tempo esgotado. Demo rapida desligada.");
+  }
+  lighting.setModoDemo(state.demoAtivo);
 
   // 3. Expiração dos overrides manuais
   expirarOverride(state.overrideFiltro,    state.overrideFiltroMs,    agora, "filtro");
@@ -156,7 +168,7 @@ void executarAutomacao() {
 }
 
 void atualizarIluminacao() {
-  float minuteFloat = obterMinutoContinuo();
+  float minuteFloat = obterMinutoIluminacao();
   int brilhoMedio = lighting.update(minuteFloat, cfg, state.luzLigada);
   state.brilhoAtual = brilhoMedio;
   if (cfg.autoLuz) {
@@ -172,9 +184,7 @@ void setup() {
   carregarConfigLocal(cfg);
   initHardware();
 
-  char dbgBuf[96];
-  snprintf(dbgBuf, sizeof(dbgBuf), "[DEBUG] nuvensAuto=%d | MODO_DEMO_RAPIDO=%d", cfg.nuvensAuto, MODO_DEMO_RAPIDO);
-  webLog(dbgBuf);
+  webLogf("[DEBUG] nuvensAuto=%d", cfg.nuvensAuto);
 
   initNetwork(&cfg, &state, &lighting, []() {
     executarAutomacao();
@@ -182,7 +192,6 @@ void setup() {
   });
   iniciarNTP();
 
-#if !MODO_DEMO_RAPIDO
   // Base inicial do RTC; é atualizada novamente quando o NTP sincronizar
   ultimoMinutoBaseRTC = obterMinutoDoDiaRTC();
 
@@ -191,7 +200,6 @@ void setup() {
   webLog(logHora);
   
   momentoSyncRTC = millis();
-#endif
 
   lighting.begin();
   lighting.setModo(cfg.autoLuz ? LUZ_CIRCADIANO : LUZ_MANUAL_FULL);
@@ -222,10 +230,8 @@ static void manterRTCSincronizado(unsigned long now) {
   rtcSincronizado = true;
   ultimoSyncMs = now;
 
-#if !MODO_DEMO_RAPIDO
   ultimoMinutoBaseRTC = obterMinutoDoDiaRTC();
   momentoSyncRTC = millis();
-#endif
 }
 
 void loop() {

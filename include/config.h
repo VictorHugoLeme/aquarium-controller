@@ -27,8 +27,13 @@
 
 #define USAR_DISPLAY_LCD  0
 
-#define MODO_DEMO_RAPIDO   0
+// Demo rápida do ciclo circadiano (ligada pela UI via comando "set_demo").
+// Acelera SÓ a iluminação: 24 h simuladas em DEMO_DURACAO_MS. CO2 e termostato
+// continuam no relógio real. Desliga sozinha após DEMO_TIMEOUT_MS.
 #define DEMO_DURACAO_MS    60000UL
+#define DEMO_TIMEOUT_MS    (10UL * 60UL * 1000UL)
+// Cada ciclo da demo começa este tanto de minutos antes do início do nascer do sol
+#define DEMO_ANTECEDENCIA_MIN 30
 
 // =========================================================================
 // MODOS E CENAS DE ILUMINAÇÃO
@@ -141,6 +146,9 @@ struct SystemState {
   bool swFiltroAuto = true;
   bool swCo2Auto = true;
   bool swChillerAuto = true;
+
+  bool demoAtivo = false;
+  unsigned long demoInicioMs = 0;
 
   bool feedModeActive = false;
   unsigned long feedModeStart = 0;

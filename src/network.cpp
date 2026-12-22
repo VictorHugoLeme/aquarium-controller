@@ -63,6 +63,7 @@ struct TelemetrySnapshot {
   bool swCh;
   uint8_t cena;
   bool sensorOk;
+  bool demo;
   bool valid;
 };
 
@@ -185,6 +186,18 @@ static void processarComandoJson(JsonObjectConst doc) {
     // as<const char*>() devolve a string, ou nullptr se o campo não for string.
     const char* cor = doc["cor"].as<const char*>();
     gLighting->ativarCenaSpot(x, larg, br, bg, cor);
+  } else if (strcmp(cmd, "set_demo") == 0) {
+    // {"cmd":"set_demo","on":true} — demo rápida do ciclo circadiano (expira sozinha)
+    bool ligar = doc["on"] | false;
+    gState->demoAtivo = ligar;
+    if (ligar) {
+      gState->demoInicioMs = millis();
+      gCfg->autoLuz = true;
+      gState->luzLigada = true;
+      gLighting->setModo(LUZ_CIRCADIANO);
+    }
+    gLighting->setModoDemo(ligar);
+    webLogf("[DEMO] Demo rapida %s.", ligar ? "ligada (desliga sozinha em 10 min)" : "desligada");
   } else if (strcmp(cmd, "set_gradiente") == 0) {
     // {"cmd":"set_gradiente","brilho":80,"stops":[{"p":0,"c":"#0033ff00"}, ...]}
     GradientStop stops[GRADIENTE_MAX_STOPS];
@@ -343,6 +356,7 @@ void enviarTelemetria() {
   nowSnap.swCh = gState->swChillerAuto;
   nowSnap.cena = (uint8_t)gLighting->getModo();
   nowSnap.sensorOk = gState->sensorOk;
+  nowSnap.demo = gState->demoAtivo;
   nowSnap.valid = true;
 
   unsigned long now = millis();
@@ -361,6 +375,7 @@ void enviarTelemetria() {
   doc["chiller"]   = nowSnap.chiller;
   doc["cena"]      = nowSnap.cena;
   doc["sensorOk"]  = nowSnap.sensorOk;
+  doc["demo"]      = nowSnap.demo;
 
   JsonArray chaves = doc["chaves"].to<JsonArray>();
   chaves.add(nowSnap.swAq ? 1 : 0);

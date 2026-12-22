@@ -1,5 +1,6 @@
 #include "lighting.h"
 #include "config_json.h"
+#include "circadian_colors.h"
 #include <Adafruit_NeoPixel.h>
 #include <math.h>
 #include <string.h>
@@ -21,17 +22,10 @@ static const uint16_t DURACAO_APAGAR_NOTURNO = 20;
 // Ex.: 20 cm = metade do comprimento da luminaria.
 // ============================================================
 
-#ifndef MODO_DEMO_RAPIDO
-  #define MODO_DEMO_RAPIDO 0
-#endif
-
 static const float LUMINARIA_COMPRIMENTO_CM = 40.0f;
 
-#if MODO_DEMO_RAPIDO
-  static const float NUVENS_CICLO_SEGUNDOS = 18.0f;
-#else
-  static const float NUVENS_CICLO_SEGUNDOS = 25.0f;
-#endif
+static const float NUVENS_CICLO_SEGUNDOS = 25.0f;
+static const float NUVENS_CICLO_SEGUNDOS_DEMO = 18.0f;
 
 // Atenuacao maxima: 0.95 = pode retirar ate 95% do brilho.
 static const float NUVENS_ATENUACAO_DIA = 0.90f;
@@ -192,7 +186,7 @@ void LightingEngine::aplicarModuladorNuvens(
 ) {
   if (!cfg.nuvensAuto || brilho <= 0.5f) return;
 
-  const float cicloNuvemSeg = NUVENS_CICLO_SEGUNDOS;
+  const float cicloNuvemSeg = _modoDemo ? NUVENS_CICLO_SEGUNDOS_DEMO : NUVENS_CICLO_SEGUNDOS;
   const float tempoSeg = (float)millis() * 0.001f;
 
   const float fimPor =
@@ -308,7 +302,8 @@ void LightingEngine::calcularPixelCircadiano(
     if (minAtual < inicioLocalNascer) return;
     float p = (minAtual - inicioLocalNascer) / (float)max(1, cfg.duracaoFadeIn);
     float curva = smoothstep(p);
-    corAlvo = lerpColor(corPorTemperatura(0.0f), _corPlato, curva);
+    // Cor segue keyframes no tempo (brasa -> dourado -> platô); brilho segue a curva suave
+    corAlvo = corNascerDoSol(p, _corPlato);
     brilhoAlvo = curva * cfg.maxBrilho;
     aplicarModuladorNuvens(x, minAtual, cfg, corAlvo, brilhoAlvo);
     return;
@@ -325,21 +320,8 @@ void LightingEngine::calcularPixelCircadiano(
   float quedaBrilho = 1.0f - powf(1.0f - p, 1.8f);
   brilhoAlvo = cfg.maxBrilho - quedaBrilho * (cfg.maxBrilho - cfg.brilhoNoturno);
 
-  if (p < 0.75f) {
-    const float progressoCor = smoothstep(p / 0.75f);
-    corAlvo = lerpColor(
-      _corPlato,
-      corPorTemperatura(0.0f),
-      progressoCor
-    );
-  } else {
-    const float k = (p - 0.75f) / 0.25f;
-    corAlvo = lerpColor(
-      corPorTemperatura(0.0f),
-      C_NOTURNO,
-      smoothstep(k)
-    );
-  }
+  // Platô -> branco quente -> dourado -> laranja -> índigo -> luz noturna
+  corAlvo = corPorDoSol(p, _corPlato, C_NOTURNO);
 
   if (p >= 1.0f) {
     corAlvo = C_NOTURNO;
